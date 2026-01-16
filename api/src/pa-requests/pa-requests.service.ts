@@ -82,21 +82,30 @@ export class PaRequestsService {
       if (idempotencyKey) {
         const keyHash = crypto
           .createHash('sha256')
-          .update(idempotencyKey)
+          .update(`${idempotencyKey}:${requestId}`)
           .digest('hex');
 
         const existing = await client.query(
           `SELECT request_id FROM core.idempotency_keys 
-           WHERE key_hash = $1 AND expires_at > NOW()`,
-          [keyHash],
+           WHERE key_hash = $1 AND request_id = $2 AND expires_at > NOW()`,
+          [keyHash, requestId],
         );
 
         if (existing.rows.length > 0) {
+          // Get the actual job_id for this request
+          const jobResult = await client.query(
+            `SELECT job_id FROM core.job_queue 
+             WHERE request_id = $1 
+             ORDER BY created_at DESC 
+             LIMIT 1`,
+            [requestId],
+          );
+          
           await client.query('COMMIT');
           return {
             message: 'Document upload already processed (idempotent)',
             request_id: requestId,
-            job_id: existing.rows[0].request_id,
+            job_id: jobResult.rows.length > 0 ? jobResult.rows[0].job_id : null,
           };
         }
 
